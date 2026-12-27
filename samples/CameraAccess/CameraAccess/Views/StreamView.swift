@@ -164,7 +164,7 @@ struct StreamView: View {
         if viewModel.streamingStatus != .stopped {
           await viewModel.stopSession()
         }
-        if geminiVM.isGeminiActive {
+        if geminiVM.isGeminiActive, SettingsManager.shared.videoStreamingEnabled {
           geminiVM.stopSession()
         }
       }
