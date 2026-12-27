@@ -684,11 +684,12 @@ class StreamSessionViewModel: ObservableObject {
     singlePressInFlight = true
     defer { singlePressInFlight = false }
 
-    if !isStreaming {
-      NSLog("[Inputs] Single press: starting conversation first")
+    let cameraWasOff = !isStreaming
+    if cameraWasOff {
+      NSLog("[Inputs] Single press: opening camera for one photo")
       await handleStartStreaming()
-      await startGeminiIfNeeded(reason: "single press")
     }
+    await startGeminiIfNeeded(reason: "single press")
     // Wait for frames to flow and Gemini to be ready (up to ~10 s).
     for _ in 0..<40 {
       if streamingStatus == .streaming, geminiSessionVM?.connectionState == .ready { break }
@@ -696,11 +697,16 @@ class StreamSessionViewModel: ObservableObject {
     }
     guard streamingStatus == .streaming else {
       NSLog("[Inputs] Single press: camera never started, no photo")
+      if cameraWasOff, !SettingsManager.shared.videoStreamingEnabled { await stopSession() }
       return
     }
     guard let image = await captureStillForAgent() else {
       NSLog("[Inputs] Single press: photo capture failed")
+      if cameraWasOff, !SettingsManager.shared.videoStreamingEnabled { await stopSession() }
       return
+    }
+    if cameraWasOff, !SettingsManager.shared.videoStreamingEnabled {
+      await stopSession()
     }
     NSLog("[Inputs] Single press: photo %dx%d", Int(image.size.width), Int(image.size.height))
     saveToPhotos(image)
@@ -714,7 +720,7 @@ class StreamSessionViewModel: ObservableObject {
       NSLog("[Inputs] %@: no Gemini view model attached", reason)
       return
     }
-    guard isStreaming else {
+    guard isStreaming || !SettingsManager.shared.videoStreamingEnabled else {
       NSLog("[Inputs] %@: camera did not start (%@), not starting Gemini", reason, errorMessage)
       return
     }
@@ -747,13 +753,16 @@ class StreamSessionViewModel: ObservableObject {
   /// Double press on the capture button: start the camera + Gemini, or end both.
   private func toggleConversationFromGlasses() async {
     guard streamingMode == .glasses else { return }
-    if isStreaming {
+    if geminiSessionVM?.isGeminiActive == true || isStreaming {
       NSLog("[Inputs] Double press: ending conversation")
       geminiSessionVM?.stopSession()
       await stopSession()
-    } else {
-      NSLog("[Inputs] Double press: starting conversation")
+    } else if SettingsManager.shared.videoStreamingEnabled {
+      NSLog("[Inputs] Double press: starting conversation with video")
       await handleStartStreaming()
+      await startGeminiIfNeeded(reason: "double press")
+    } else {
+      NSLog("[Inputs] Double press: starting voice-only conversation")
       await startGeminiIfNeeded(reason: "double press")
     }
   }
@@ -842,6 +851,22 @@ class StreamSessionViewModel: ObservableObject {
     // Phone mode: the converted frame is already 1920x1080 off the same sensor
     // the preview shows, so it is the sharp still -- no photo round-trip needed.
     if streamingMode == .iPhone { return currentVideoFrame }
+    let cameraWasOff = camera == nil
+    if cameraWasOff {
+      await handleStartStreaming()
+      for _ in 0..<40 where streamingStatus != .streaming {
+        try? await Task.sleep(nanoseconds: 250_000_000)
+      }
+      guard streamingStatus == .streaming else {
+        await stopSession()
+        return nil
+      }
+    }
+    defer {
+      if cameraWasOff, !SettingsManager.shared.videoStreamingEnabled {
+        Task { await self.stopSession() }
+      }
+    }
     guard let stream = camera?.stream else { return nil }
     if pendingStillContinuation != nil { return nil }
 
